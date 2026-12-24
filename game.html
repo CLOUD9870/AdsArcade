@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; background: #111; overflow: hidden; touch-action: none; }
+  canvas { display: block; margin: 0 auto; background: #222; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+cv.width = Math.min(window.innerWidth, 480);
+cv.height = window.innerHeight;
+const W = cv.width, H = cv.height;
+
+let squad = 3;
+let x = W / 2;
+let bullets = [];
+let zombies = [];
+let gates = [];
+let score = 0;
+let over = false;
+let frame = 0;
+
+function move(px) {
+  const r = cv.getBoundingClientRect();
+  x = Math.max(30, Math.min(W - 30, px - r.left));
+}
+cv.addEventListener('touchmove', e => { move(e.touches[0].clientX); e.preventDefault(); }, {passive: false});
+cv.addEventListener('touchstart', e => { move(e.touches[0].clientX); if (over) restart(); });
+cv.addEventListener('mousemove', e => move(e.clientX));
+cv.addEventListener('click', () => { if (over) restart(); });
+
+function restart() {
+  squad = 3; bullets = []; zombies = []; gates = []; score = 0; over = false; frame = 0;
+}
+
+function spawnGate() {
+  const mult = Math.random() < 0.5 ? 2 : 3;
+  const left = Math.random() < 0.5;
+  gates.push({ x: left ? 0 : W / 2, w: W / 2, y: -40, h: 40, mult: mult, used: false });
+}
+
+function spawnZombie() {
+  zombies.push({ x: 20 + Math.random() * (W - 40), y: -20, hp: 1 + Math.floor(score / 10) });
+}
+
+function update() {
+  frame++;
+  if (frame % 240 === 0) spawnGate();
+  if (frame % Math.max(20, 60 - Math.floor(score / 5)) === 0) spawnZombie();
+  if (frame % 15 === 0) {
+    const n = Math.min(squad, 8);
+    for (let i = 0; i < n; i++) {
+      bullets.push({ x: x - (n - 1) * 5 + i * 10, y: H - 70 });
+    }
+  }
+  bullets.forEach(b => b.y -= 8);
+  bullets = bullets.filter(b => b.y > 0);
+
+  gates.forEach(g => {
+    g.y += 2;
+    if (!g.used && g.y + g.h > H - 80 && g.y < H - 50 && x >= g.x && x <= g.x + g.w) {
+      squad = Math.min(squad * g.mult, 200);
+      g.used = true;
+    }
+  });
+  gates = gates.filter(g => g.y < H);
+
+  zombies.forEach(z => {
+    z.y += 1.5;
+    bullets.forEach(b => {
+      if (Math.abs(b.x - z.x) < 14 && Math.abs(b.y - z.y) < 14) {
+        z.hp--; b.y = -100;
+      }
+    });
+    if (z.y > H - 80 && Math.abs(z.x - x) < 40) {
+      squad -= 1; z.hp = 0;
+    }
+  });
+  zombies = zombies.filter(z => {
+    if (z.hp <= 0 && z.y < H - 80) score++;
+    return z.hp > 0 && z.y < H;
+  });
+  if (squad <= 0) over = true;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  gates.forEach(g => {
+    ctx.fillStyle = g.used ? '#444' : '#2a7';
+    ctx.fillRect(g.x + 4, g.y, g.w - 8, g.h);
+    ctx.fillStyle = '#fff';
+    ctx.font = '24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('x' + g.mult, g.x + g.w / 2, g.y + 28);
+  });
+  ctx.fillStyle = '#ff0';
+  bullets.forEach(b => ctx.fillRect(b.x - 2, b.y, 4, 10));
+  ctx.fillStyle = '#4a4';
+  zombies.forEach(z => ctx.fillRect(z.x - 12, z.y - 12, 24, 24));
+  ctx.fillStyle = '#4af';
+  const n = Math.min(squad, 8);
+  for (let i = 0; i < n; i++) {
+    ctx.beginPath();
+    ctx.arc(x - (n - 1) * 5 + i * 10, H - 50, 6, 0, 7);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#fff';
+  ctx.font = '20px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Отряд: ' + squad, 10, 28);
+  ctx.fillText('Счёт: ' + score, 10, 54);
+  if (over) {
+    ctx.textAlign = 'center';
+    ctx.font = '32px sans-serif';
+    ctx.fillText('Игра окончена', W / 2, H / 2);
+    ctx.font = '18px sans-serif';
+    ctx.fillText('Коснись, чтобы начать заново', W / 2, H / 2 + 32);
+  }
+}
+
+function loop() {
+  if (!over) update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
