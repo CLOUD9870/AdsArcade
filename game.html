@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <style>
-  html, body { margin: 0; background: #111; overflow: hidden; touch-action: none; }
-  canvas { display: block; margin: 0 auto; background: #222; }
+  html, body { margin: 0; background: #0b1a2b; overflow: hidden; touch-action: none; }
+  canvas { display: block; margin: 0 auto; }
 </style>
 </head>
 <body>
@@ -17,118 +17,320 @@ cv.width = Math.min(window.innerWidth, 480);
 cv.height = window.innerHeight;
 const W = cv.width, H = cv.height;
 
-let squad = 3;
-let x = W / 2;
-let bullets = [];
-let zombies = [];
-let gates = [];
-let score = 0;
-let over = false;
-let frame = 0;
+const RAIL = 14;
+const ROAD_L = RAIL, ROAD_R = W - RAIL;
+const MID = W / 2;
+const PLAYER_Y = H - 60;
+
+const WEAPONS = [
+  { name: 'Пистолет', rate: 18, dmg: 1 },
+  { name: 'Автомат', rate: 11, dmg: 1 },
+  { name: 'Пулемёт', rate: 7, dmg: 1 },
+  { name: 'Ракетница', rate: 7, dmg: 2 }
+];
+
+let level = 1;
+let squad, x, bullets, zombies, gates, barrels, boss, state, frame, weapon, runLeft;
+
+// трещины на асфальте
+const cracks = [];
+for (let i = 0; i < 14; i++) {
+  const cx = ROAD_L + Math.random() * (ROAD_R - ROAD_L);
+  const cy = Math.random() * H;
+  const pts = [[cx, cy]];
+  let px = cx, py = cy;
+  for (let k = 0; k < 4; k++) {
+    px += (Math.random() - 0.5) * 30;
+    py += Math.random() * 18;
+    pts.push([px, py]);
+  }
+  cracks.push(pts);
+}
+const patches = [];
+for (let i = 0; i < 8; i++) {
+  patches.push({ x: ROAD_L + Math.random() * (ROAD_R - ROAD_L - 40), y: Math.random() * H, w: 20 + Math.random() * 40, h: 10 + Math.random() * 20 });
+}
+let scroll = 0;
+
+// сложность растёт по формуле, так что уровней может быть сколько угодно
+function zombieHp()   { return 1 + Math.floor(level / 3); }
+function bossHp()     { return 60 + level * 20; }
+function gateStart()  { return -(4 + Math.floor(level * 1.5)); }
+function runLength()  { return 1500 + level * 60; }
+function zombieRate() { return Math.max(8, 24 - Math.floor(level / 3)); }
+function zombieSpeed(){ return Math.min(2.6, 1.0 + level * 0.03); }
+
+function startLevel() {
+  if (level === 1) { squad = 5; weapon = 0; }
+  x = MID - 60;
+  bullets = []; zombies = []; gates = []; barrels = [];
+  boss = null;
+  runLeft = runLength();
+  state = 'play';
+  frame = 0;
+}
+
+function fullRestart() {
+  level = 1;
+  startLevel();
+}
 
 function move(px) {
   const r = cv.getBoundingClientRect();
-  x = Math.max(30, Math.min(W - 30, px - r.left));
+  x = Math.max(ROAD_L + 20, Math.min(ROAD_R - 20, px - r.left));
 }
-cv.addEventListener('touchmove', e => { move(e.touches[0].clientX); e.preventDefault(); }, {passive: false});
-cv.addEventListener('touchstart', e => { move(e.touches[0].clientX); if (over) restart(); });
-cv.addEventListener('mousemove', e => move(e.clientX));
-cv.addEventListener('click', () => { if (over) restart(); });
 
-function restart() {
-  squad = 3; bullets = []; zombies = []; gates = []; score = 0; over = false; frame = 0;
+function tap() {
+  if (state === 'win') { level++; startLevel(); }
+  else if (state === 'lose') { fullRestart(); }
 }
+
+cv.addEventListener('touchmove', e => { move(e.touches[0].clientX); e.preventDefault(); }, {passive: false});
+cv.addEventListener('touchstart', e => { move(e.touches[0].clientX); tap(); });
+cv.addEventListener('mousemove', e => move(e.clientX));
+cv.addEventListener('click', tap);
 
 function spawnGate() {
-  const mult = Math.random() < 0.5 ? 2 : 3;
-  const left = Math.random() < 0.5;
-  gates.push({ x: left ? 0 : W / 2, w: W / 2, y: -40, h: 40, mult: mult, used: false });
+  gates.push({ x: ROAD_L + 2, w: MID - ROAD_L - 6, y: -40, h: 44, val: gateStart() - Math.floor(Math.random() * level), used: false });
+}
+
+function spawnBarrel() {
+  const hp = 8 + level * 2 + Math.floor(Math.random() * 10);
+  const w = Math.min(weapon + 1, WEAPONS.length - 1);
+  barrels.push({ x: MID + 25 + Math.random() * (ROAD_R - MID - 60), y: -30, hp: hp, weapon: w });
 }
 
 function spawnZombie() {
-  zombies.push({ x: 20 + Math.random() * (W - 40), y: -20, hp: 1 + Math.floor(score / 10) });
+  const hp = zombieHp();
+  zombies.push({ x: ROAD_L + 14 + Math.random() * (MID - ROAD_L - 28), y: -20, hp: hp, maxhp: hp });
+}
+
+function spawnBoss() {
+  const hp = bossHp();
+  boss = { x: (ROAD_L + MID) / 2, y: 110, dir: 1, hp: hp, maxhp: hp };
 }
 
 function update() {
   frame++;
-  if (frame % 240 === 0) spawnGate();
-  if (frame % Math.max(20, 60 - Math.floor(score / 5)) === 0) spawnZombie();
-  if (frame % 15 === 0) {
-    const n = Math.min(squad, 8);
+  scroll = (scroll + 2) % 60;
+
+  if (!boss) {
+    runLeft--;
+    if (frame % 280 === 0) spawnGate();
+    if (frame % 190 === 0) spawnBarrel();
+    if (frame % zombieRate() === 0) spawnZombie();
+    if (runLeft <= 0) spawnBoss();
+  }
+
+  const wp = WEAPONS[weapon];
+  if (frame % wp.rate === 0) {
+    const n = Math.min(squad, 10);
     for (let i = 0; i < n; i++) {
-      bullets.push({ x: x - (n - 1) * 5 + i * 10, y: H - 70 });
+      bullets.push({ x: x - (n - 1) * 5 + i * 10, y: PLAYER_Y - 10 });
     }
   }
-  bullets.forEach(b => b.y -= 8);
+  bullets.forEach(b => b.y -= 9);
   bullets = bullets.filter(b => b.y > 0);
 
+  // ворота: каждый выстрел даёт +1
   gates.forEach(g => {
     g.y += 2;
-    if (!g.used && g.y + g.h > H - 80 && g.y < H - 50 && x >= g.x && x <= g.x + g.w) {
-      squad = Math.min(squad * g.mult, 200);
+    if (!g.used) {
+      bullets.forEach(b => {
+        if (b.x >= g.x && b.x <= g.x + g.w && b.y > g.y && b.y < g.y + g.h) {
+          g.val += 1; b.y = -100;
+        }
+      });
+    }
+    if (!g.used && g.y + g.h > PLAYER_Y - 20 && g.y < PLAYER_Y + 10 && x >= g.x && x <= g.x + g.w) {
+      squad = Math.max(0, Math.min(squad + g.val, 500));
       g.used = true;
     }
   });
   gates = gates.filter(g => g.y < H);
 
-  zombies.forEach(z => {
-    z.y += 1.5;
-    bullets.forEach(b => {
-      if (Math.abs(b.x - z.x) < 14 && Math.abs(b.y - z.y) < 14) {
-        z.hp--; b.y = -100;
+  barrels.forEach(b => {
+    b.y += 1.4;
+    bullets.forEach(bl => {
+      if (b.hp > 0 && Math.abs(bl.x - b.x) < 20 && Math.abs(bl.y - b.y) < 20) {
+        b.hp -= wp.dmg; bl.y = -100;
+        if (b.hp <= 0 && b.weapon > weapon) weapon = b.weapon;
       }
     });
-    if (z.y > H - 80 && Math.abs(z.x - x) < 40) {
-      squad -= 1; z.hp = 0;
+  });
+  barrels = barrels.filter(b => b.hp > 0 && b.y < H);
+
+  const zs = zombieSpeed();
+  zombies.forEach(z => {
+    z.y += zs;
+    bullets.forEach(b => {
+      if (Math.abs(b.x - z.x) < 14 && Math.abs(b.y - z.y) < 14) {
+        z.hp -= wp.dmg; b.y = -100;
+      }
+    });
+    if (z.hp > 0 && z.y > PLAYER_Y - 20 && Math.abs(z.x - x) < 40) {
+      squad -= 2; z.hp = 0;
     }
   });
-  zombies = zombies.filter(z => {
-    if (z.hp <= 0 && z.y < H - 80) score++;
-    return z.hp > 0 && z.y < H;
+  zombies = zombies.filter(z => z.hp > 0 && z.y < H);
+
+  if (boss) {
+    boss.x += boss.dir * 1.3;
+    if (boss.x > MID - 40 || boss.x < ROAD_L + 40) boss.dir *= -1;
+    bullets.forEach(b => {
+      if (Math.abs(b.x - boss.x) < 36 && Math.abs(b.y - boss.y) < 30) {
+        boss.hp -= wp.dmg; b.y = -100;
+      }
+    });
+    if (frame % 70 === 0) {
+      zombies.push({ x: boss.x, y: boss.y + 30, hp: zombieHp(), maxhp: zombieHp() });
+    }
+    if (boss.hp <= 0) { state = 'win'; boss = null; }
+  }
+
+  if (squad <= 0) { squad = 0; state = 'lose'; }
+}
+
+function bar(cx, cy, w, hp, maxhp, color) {
+  ctx.fillStyle = '#400';
+  ctx.fillRect(cx - w / 2, cy, w, 4);
+  ctx.fillStyle = color;
+  ctx.fillRect(cx - w / 2, cy, w * Math.max(0, hp) / maxhp, 4);
+}
+
+function plate(px, py, w, h) {
+  ctx.fillStyle = 'rgba(10,20,35,0.75)';
+  ctx.fillRect(px, py, w, h);
+  ctx.strokeStyle = '#6fb1ff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(px, py, w, h);
+}
+
+function drawRoad() {
+  ctx.fillStyle = '#0b1a2b';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#8a8d92';
+  ctx.fillRect(ROAD_L, 0, ROAD_R - ROAD_L, H);
+  ctx.fillStyle = '#7a7d82';
+  patches.forEach(p => ctx.fillRect(p.x, (p.y + scroll * 3) % H, p.w, p.h));
+  ctx.strokeStyle = '#4a4c50';
+  ctx.lineWidth = 2;
+  cracks.forEach(pts => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], (pts[0][1] + scroll * 3) % H);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0], (pts[i][1] + scroll * 3) % H);
+    }
+    ctx.stroke();
   });
-  if (squad <= 0) over = true;
+  ctx.fillStyle = '#222';
+  for (let y = -60 + scroll; y < H; y += 60) {
+    ctx.fillRect(MID - 5, y, 10, 40);
+  }
+  ctx.fillStyle = '#b8bcc4';
+  ctx.fillRect(0, 0, RAIL, H);
+  ctx.fillRect(W - RAIL, 0, RAIL, H);
+  ctx.fillStyle = '#6a6e76';
+  for (let y = -40 + scroll; y < H; y += 40) {
+    ctx.fillRect(0, y, RAIL, 6);
+    ctx.fillRect(W - RAIL, y, RAIL, 6);
+  }
 }
 
 function draw() {
-  ctx.clearRect(0, 0, W, H);
+  drawRoad();
+
   gates.forEach(g => {
-    ctx.fillStyle = g.used ? '#444' : '#2a7';
-    ctx.fillRect(g.x + 4, g.y, g.w - 8, g.h);
+    const neg = g.val < 0;
+    ctx.fillStyle = g.used ? '#444' : (neg ? '#c33' : '#2a7');
+    ctx.fillRect(g.x, g.y, g.w, g.h);
     ctx.fillStyle = '#fff';
-    ctx.font = '24px sans-serif';
+    ctx.font = 'bold 26px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('x' + g.mult, g.x + g.w / 2, g.y + 28);
+    ctx.fillText((g.val > 0 ? '+' : '') + g.val, g.x + g.w / 2, g.y + 31);
   });
+
+  barrels.forEach(b => {
+    ctx.fillStyle = '#a5651f';
+    ctx.fillRect(b.x - 18, b.y - 20, 36, 40);
+    ctx.fillStyle = '#6b3f10';
+    ctx.fillRect(b.x - 18, b.y - 8, 36, 4);
+    ctx.fillRect(b.x - 18, b.y + 6, 36, 4);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.hp, b.x, b.y + 5);
+    ctx.fillStyle = '#fd0';
+    ctx.font = '11px sans-serif';
+    ctx.fillText(WEAPONS[b.weapon].name, b.x, b.y - 26);
+  });
+
   ctx.fillStyle = '#ff0';
   bullets.forEach(b => ctx.fillRect(b.x - 2, b.y, 4, 10));
-  ctx.fillStyle = '#4a4';
-  zombies.forEach(z => ctx.fillRect(z.x - 12, z.y - 12, 24, 24));
+
+  zombies.forEach(z => {
+    ctx.fillStyle = '#4a4';
+    ctx.fillRect(z.x - 11, z.y - 11, 22, 22);
+    bar(z.x, z.y - 19, 22, z.hp, z.maxhp, '#e33');
+  });
+
+  if (boss) {
+    ctx.fillStyle = '#a3a';
+    ctx.fillRect(boss.x - 36, boss.y - 30, 72, 60);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(boss.x - 20, boss.y - 12, 10, 10);
+    ctx.fillRect(boss.x + 10, boss.y - 12, 10, 10);
+    plate(40, 66, W - 80, 20);
+    ctx.fillStyle = '#400';
+    ctx.fillRect(44, 70, W - 88, 12);
+    ctx.fillStyle = '#e33';
+    ctx.fillRect(44, 70, (W - 88) * boss.hp / boss.maxhp, 12);
+  }
+
   ctx.fillStyle = '#4af';
-  const n = Math.min(squad, 8);
+  const n = Math.min(squad, 10);
   for (let i = 0; i < n; i++) {
     ctx.beginPath();
-    ctx.arc(x - (n - 1) * 5 + i * 10, H - 50, 6, 0, 7);
+    ctx.arc(x - (n - 1) * 5 + i * 10, PLAYER_Y, 6, 0, 7);
     ctx.fill();
   }
+
+  // верхняя панель
+  plate(20, 8, 150, 30);
+  plate(W - 170, 8, 150, 30);
   ctx.fillStyle = '#fff';
-  ctx.font = '20px sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('Отряд: ' + squad, 10, 28);
-  ctx.fillText('Счёт: ' + score, 10, 54);
-  if (over) {
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('Операция ' + level, 95, 30);
+  ctx.fillText('Отряд: ' + squad, W - 95, 30);
+  ctx.font = '13px sans-serif';
+  ctx.fillText(WEAPONS[weapon].name, W / 2, 22);
+  if (!boss) {
+    const total = runLength();
+    const p = 1 - Math.max(0, runLeft) / total;
+    plate(40, 44, W - 80, 14);
+    ctx.fillStyle = '#3a7';
+    ctx.fillRect(43, 47, (W - 86) * p, 8);
+  }
+
+  if (state !== 'play') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
     ctx.textAlign = 'center';
     ctx.font = '32px sans-serif';
-    ctx.fillText('Игра окончена', W / 2, H / 2);
+    ctx.fillText(state === 'win' ? 'Операция пройдена!' : 'Отряд погиб', W / 2, H / 2);
     ctx.font = '18px sans-serif';
-    ctx.fillText('Коснись, чтобы начать заново', W / 2, H / 2 + 32);
+    ctx.fillText(state === 'win' ? 'Коснись, чтобы идти дальше' : 'Коснись, чтобы начать заново', W / 2, H / 2 + 34);
   }
 }
 
 function loop() {
-  if (!over) update();
+  if (state === 'play') update();
   draw();
   requestAnimationFrame(loop);
 }
+fullRestart();
 loop();
 </script>
 </body>
